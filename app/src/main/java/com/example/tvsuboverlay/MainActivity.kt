@@ -6,17 +6,45 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import java.nio.charset.Charset
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+
+    private val pickSubtitleLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+        }
+
+        val name = queryDisplayName(uri) ?: "자막.srt"
+        val rawText = readTextWithFallback(uri)
+        ensureOverlayServiceStarted()
+
+        val loadIntent = Intent(this, SubtitleOverlayService::class.java).apply {
+            action = SubtitleOverlayService.ACTION_LOAD_SRT
+            putExtra(SubtitleOverlayService.EXTRA_SUB_NAME, name)
+            putExtra(SubtitleOverlayService.EXTRA_SRT_TEXT, rawText)
+        }
+        startService(loadIntent)
+        refreshStatus("불러옴: $name")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,11 +74,12 @@ class MainActivity : AppCompatActivity() {
             text = "1. 다른 앱 위에 표시 권한 열기"
             setOnClickListener {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
                     )
-                    startActivity(intent)
                 }
             }
         }
@@ -58,19 +87,23 @@ class MainActivity : AppCompatActivity() {
         val startBtn = Button(this).apply {
             text = "2. 자막 오버레이 시작"
             setOnClickListener {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this@MainActivity)) {
+                if (!hasOverlayPermission()) {
                     refreshStatus("먼저 '다른 앱 위에 표시' 권한을 허용하세요.")
                     return@setOnClickListener
                 }
-                val intent = Intent(this@MainActivity, SubtitleOverlayService::class.java).apply {
-                    action = SubtitleOverlayService.ACTION_START
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
+                ensureOverlayServiceStarted()
                 refreshStatus("오버레이 시작됨")
+            }
+        }
+
+        val pickBtn = Button(this).apply {
+            text = "3. TV에서 .srt 자막 파일 선택"
+            setOnClickListener {
+                if (!hasOverlayPermission()) {
+                    refreshStatus("먼저 '다른 앱 위에 표시' 권한을 허용하세요.")
+                    return@setOnClickListener
+                }
+                pickSubtitleLauncher.launch(arrayOf("*/*"))
             }
         }
 
@@ -114,11 +147,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        listOf(title, statusText, permBtn, startBtn, pauseBtn, minusBtn, plusBtn, stopBtn).forEach {
+        listOf(title, statusText, permBtn, startBtn, pickBtn, pauseBtn, minusBtn, plusBtn, stopBtn).forEach {
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 16 }
+            ).apply { bottomMargin = 14 }
             root.addView(it, lp)
         }
 
@@ -131,12 +164,48 @@ class MainActivity : AppCompatActivity() {
         refreshStatus()
     }
 
+    private fun hasOverlayPermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
+
+    private fun ensureOverlayServiceStarted() {
+        val intent = Intent(this, SubtitleOverlayService::class.java).apply {
+            action = SubtitleOverlayService.ACTION_START
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }
+
+    private fun readTextWithFallback(uri: Uri): String {
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return ""
+        val utf8 = String(bytes, Charsets.UTF_8)
+        return if (utf8.contains('\uFFFD')) {
+            try {
+                String(bytes, Charset.forName("EUC-KR"))
+            } catch (_: Exception) {
+                utf8
+            }
+        } else {
+            utf8
+        }
+    }
+
     private fun refreshStatus(note: String? = null) {
         val ip = getLocalIpv4()
-        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
-        val base = "접속 주소: http://$ip:${SubtitleOverlayService.PORT}\n" +
+        val perm = hasOverlayPermission()
+        val base = "파일: ${SubtitleOverlayService.currentSubtitleName} (${SubtitleOverlayService.cueCount}줄)\n" +
             "권한: ${if (perm) "허용됨" else "필요"} | 실행: ${if (SubtitleOverlayService.isRunning) "ON" else "OFF"} | " +
-            "자막: ${SubtitleOverlayService.cueCount}줄 | 오프셋: ${SubtitleOverlayService.offsetMs}ms"
+            "오프셋: ${SubtitleOverlayService.offsetMs}ms\n" +
+            "보조 웹: http://$ip:${SubtitleOverlayService.PORT}"
         statusText.text = if (note != null) "$base\n$note" else base
     }
 
