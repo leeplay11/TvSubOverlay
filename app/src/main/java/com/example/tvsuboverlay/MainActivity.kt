@@ -6,45 +6,21 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
+import android.os.Environment
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import java.io.File
 import java.nio.charset.Charset
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
-
-    private val pickSubtitleLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@registerForActivityResult
-        try {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (_: Exception) {
-        }
-
-        val name = queryDisplayName(uri) ?: "자막.srt"
-        val rawText = readTextWithFallback(uri)
-        ensureOverlayServiceStarted()
-
-        val loadIntent = Intent(this, SubtitleOverlayService::class.java).apply {
-            action = SubtitleOverlayService.ACTION_LOAD_SRT
-            putExtra(SubtitleOverlayService.EXTRA_SUB_NAME, name)
-            putExtra(SubtitleOverlayService.EXTRA_SRT_TEXT, rawText)
-        }
-        startService(loadIntent)
-        refreshStatus("불러옴: $name")
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,14 +72,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val pickBtn = Button(this).apply {
-            text = "3. TV에서 .srt 자막 파일 선택"
+        val scanBtn = Button(this).apply {
+            text = "3. USB/저장소 .srt 목록 열기"
             setOnClickListener {
                 if (!hasOverlayPermission()) {
                     refreshStatus("먼저 '다른 앱 위에 표시' 권한을 허용하세요.")
                     return@setOnClickListener
                 }
-                pickSubtitleLauncher.launch(arrayOf("*/*"))
+                showSrtFilePickerDialog()
             }
         }
 
@@ -147,7 +123,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        listOf(title, statusText, permBtn, startBtn, pickBtn, pauseBtn, minusBtn, plusBtn, stopBtn).forEach {
+        listOf(title, statusText, permBtn, startBtn, scanBtn, pauseBtn, minusBtn, plusBtn, stopBtn).forEach {
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -164,6 +140,95 @@ class MainActivity : AppCompatActivity() {
         refreshStatus()
     }
 
+    private fun showSrtFilePickerDialog() {
+        val candidates = findSrtFiles()
+        if (candidates.isEmpty()) {
+            refreshStatus("USB/저장소에서 .srt를 찾지 못했습니다. 보조 웹 주소를 쓰거나 File Commander로 확인하세요.")
+            return
+        }
+        val labels = candidates.map { "${it.name} (${it.parentFile?.name ?: ""})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("자막 파일 선택")
+            .setItems(labels) { _, which ->
+                val file = candidates[which]
+                val rawText = readFileWithFallback(file)
+                ensureOverlayServiceStarted()
+                val loadIntent = Intent(this, SubtitleOverlayService::class.java).apply {
+                    action = SubtitleOverlayService.ACTION_LOAD_SRT
+                    putExtra(SubtitleOverlayService.EXTRA_SUB_NAME, file.name)
+                    putExtra(SubtitleOverlayService.EXTRA_SRT_TEXT, rawText)
+                }
+                startService(loadIntent)
+                refreshStatus("불러옴: ${file.name}")
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun findSrtFiles(): List<File> {
+        val roots = mutableListOf<File>()
+        roots.add(Environment.getExternalStorageDirectory())
+        File("/storage").listFiles()?.forEach { child ->
+            if (child.isDirectory && child.name != "emulated" && child.name != "self") {
+                roots.add(child)
+            }
+        }
+        getExternalFilesDirs(null).forEach { dir ->
+            dir?.parentFile?.parentFile?.parentFile?.let { roots.add(it) }
+        }
+
+        val found = mutableListOf<File>()
+        val seen = HashSet<String>()
+        for (root in roots.distinct()) {
+            if (!root.exists() || !root.canRead()) continue
+            walkSrt(root, depth = 0, maxDepth = 4, found = found, seen = seen)
+        }
+        return found.sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    private fun walkSrt(
+        dir: File,
+        depth: Int,
+        maxDepth: Int,
+        found: MutableList<File>,
+        seen: HashSet<String>
+    ) {
+        if (depth > maxDepth || found.size >= 100) return
+        val children = try {
+            dir.listFiles()
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        for (item in children) {
+            val path = item.absolutePath
+            if (!seen.add(path)) continue
+            if (item.isFile && item.name.lowercase(Locale.ROOT).endsWith(".srt")) {
+                found.add(item)
+            } else if (item.isDirectory && !item.name.startsWith(".")) {
+                walkSrt(item, depth + 1, maxDepth, found, seen)
+            }
+        }
+    }
+
+    private fun readFileWithFallback(file: File): String {
+        val bytes = try {
+            file.readBytes()
+        } catch (_: Exception) {
+            return ""
+        }
+        val utf8 = String(bytes, Charsets.UTF_8)
+        return if (utf8.contains('\uFFFD')) {
+            try {
+                String(bytes, Charset.forName("EUC-KR"))
+            } catch (_: Exception) {
+                utf8
+            }
+        } else {
+            utf8
+        }
+    }
+
     private fun hasOverlayPermission(): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
 
@@ -175,27 +240,6 @@ class MainActivity : AppCompatActivity() {
             startForegroundService(intent)
         } else {
             startService(intent)
-        }
-    }
-
-    private fun queryDisplayName(uri: Uri): String? {
-        return contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
-        }
-    }
-
-    private fun readTextWithFallback(uri: Uri): String {
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return ""
-        val utf8 = String(bytes, Charsets.UTF_8)
-        return if (utf8.contains('\uFFFD')) {
-            try {
-                String(bytes, Charset.forName("EUC-KR"))
-            } catch (_: Exception) {
-                utf8
-            }
-        } else {
-            utf8
         }
     }
 
