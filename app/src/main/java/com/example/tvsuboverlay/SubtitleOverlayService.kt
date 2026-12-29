@@ -26,7 +26,10 @@ class SubtitleOverlayService : Service() {
         const val ACTION_STOP = "action_stop"
         const val ACTION_TOGGLE_PAUSE = "action_toggle_pause"
         const val ACTION_SHIFT_MS = "action_shift_ms"
+        const val ACTION_LOAD_SRT = "action_load_srt"
         const val EXTRA_SHIFT_MS = "extra_shift_ms"
+        const val EXTRA_SRT_TEXT = "extra_srt_text"
+        const val EXTRA_SUB_NAME = "extra_sub_name"
         const val PORT = 8765
 
         @Volatile
@@ -37,6 +40,8 @@ class SubtitleOverlayService : Service() {
         var cueCount = 0
         @Volatile
         var offsetMs = 0L
+        @Volatile
+        var currentSubtitleName: String = "없음"
     }
 
     private var windowManager: WindowManager? = null
@@ -85,8 +90,28 @@ class SubtitleOverlayService : Service() {
                 val delta = intent.getLongExtra(EXTRA_SHIFT_MS, 0L)
                 offsetMs += delta
             }
+            ACTION_LOAD_SRT -> {
+                val raw = intent.getStringExtra(EXTRA_SRT_TEXT).orEmpty()
+                val name = intent.getStringExtra(EXTRA_SUB_NAME) ?: "선택된 자막.srt"
+                loadSubtitleText(raw, name)
+            }
         }
         return START_STICKY
+    }
+
+    private fun loadSubtitleText(raw: String, name: String) {
+        val parsed = SubtitleParser.parseSrt(raw)
+        cues = parsed
+        cueCount = parsed.size
+        currentSubtitleName = name
+        offsetMs = 0L
+        isPaused = false
+        playbackBaseElapsedMs = SystemClock.elapsedRealtime()
+        subtitleView?.text = if (parsed.isNotEmpty()) {
+            "자막 로드됨: $name (${parsed.size}줄)"
+        } else {
+            "자막을 읽지 못했습니다: $name"
+        }
     }
 
     private fun currentMediaMs(): Long {
@@ -97,7 +122,7 @@ class SubtitleOverlayService : Service() {
     private fun updateSubtitleText() {
         val view = subtitleView ?: return
         if (cues.isEmpty()) {
-            view.text = "폰/PC 브라우저에서 IP:8765 로 .srt 자막을 전송하세요"
+            view.text = "앱에서 .srt 파일을 선택하세요"
             return
         }
         val t = currentMediaMs() + offsetMs
@@ -163,7 +188,7 @@ class SubtitleOverlayService : Service() {
     private fun startForegroundCompat() {
         val notification: Notification = NotificationCompat.Builder(this, "tvsub_channel")
             .setContentTitle("TvSubOverlay 실행 중")
-            .setContentText("포트 $PORT 에서 자막 수신 대기 중")
+            .setContentText("자막: $currentSubtitleName")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .build()
 
@@ -200,13 +225,8 @@ class SubtitleOverlayService : Service() {
                     session.parseBody(files)
                     val rawSrt = files["postData"] ?: session.parms["srt"] ?: ""
                     val decoded = String(rawSrt.toByteArray(StandardCharsets.UTF_8), StandardCharsets.UTF_8)
-                    val parsed = SubtitleParser.parseSrt(decoded)
-                    cues = parsed
-                    cueCount = parsed.size
-                    offsetMs = 0L
-                    isPaused = false
-                    playbackBaseElapsedMs = SystemClock.elapsedRealtime()
-                    newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "OK: ${parsed.size} cues loaded")
+                    loadSubtitleText(decoded, "원격전송.srt")
+                    newFixedLengthResponse(Response.Status.OK, "text/plain; charset=utf-8", "OK: ${cueCount} cues loaded")
                 } catch (e: Exception) {
                     newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain", "ERR: ${e.message}")
                 }
@@ -217,10 +237,15 @@ class SubtitleOverlayService : Service() {
                 <html><head><meta charset="utf-8"><title>TvSubOverlay</title></head>
                 <body style="font-family:sans-serif;max-width:640px;margin:40px auto;">
                   <h2>TvSubOverlay SRT 전송</h2>
-                  <textarea id="srt" rows="14" style="width:100%;" placeholder="1&#10;00:00:01,000 --> 00:00:04,000&#10;자막 내용"></textarea><br><br>
+                  <input type="file" id="fileInput" accept=".srt,.txt"><br><br>
+                  <textarea id="srt" rows="12" style="width:100%;"></textarea><br><br>
                   <button onclick="send()">TV로 전송</button>
                   <p id="status"></p>
                   <script>
+                    document.getElementById('fileInput').addEventListener('change', async (e) => {
+                      const f = e.target.files[0];
+                      if (f) document.getElementById('srt').value = await f.text();
+                    });
                     async function send() {
                       const res = await fetch('/upload', {
                         method: 'POST',
