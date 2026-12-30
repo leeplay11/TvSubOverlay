@@ -18,7 +18,6 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
-import com.hierynomus.msfs.access.AccessMask
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.SMBClient
@@ -214,9 +213,10 @@ class SubtitleOverlayService : Service() {
                 }
                 val conn = session.authenticate(auth)
                 (conn.connectShare(cfg.share) as DiskShare).use { disk ->
+                    val accessSet = EnumSet.of(com.hierynomus.msfs.access.AccessMask.GENERIC_READ)
                     val file = disk.openFile(
                         relPath,
-                        EnumSet.of(AccessMask.GENERIC_READ),
+                        accessSet,
                         null,
                         SMB2ShareAccess.ALL,
                         SMB2CreateDisposition.FILE_OPEN,
