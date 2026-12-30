@@ -18,6 +18,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import com.hierynomus.msfs.access.AccessMask
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.SMBClient
@@ -215,7 +216,7 @@ class SubtitleOverlayService : Service() {
                 (conn.connectShare(cfg.share) as DiskShare).use { disk ->
                     val file = disk.openFile(
                         relPath,
-                        EnumSet.of(com.hierynomus.msfs.access.AccessMask.GENERIC_READ),
+                        EnumSet.of(AccessMask.GENERIC_READ),
                         null,
                         SMB2ShareAccess.ALL,
                         SMB2CreateDisposition.FILE_OPEN,
@@ -482,4 +483,24 @@ class SubtitleOverlayService : Service() {
                             async function loadSmb(path, name){
                               document.getElementById('status').innerText = name + ' 불러오는 중...';
                               const r = await fetch('/smb_load', {method:'POST', body:JSON.stringify({path, name})});
-                              document.getElementById('status').innerText = await r
+                              document.getElementById('status').innerText = await r.text();
+                            }
+                            document.getElementById('fileInput').addEventListener('change', async (e) => {
+                              const f = e.target.files[0];
+                              if (!f) return;
+                              const text = await f.text();
+                              const r = await fetch('/upload?name=' + encodeURIComponent(f.name), {method:'POST', body:text});
+                              document.getElementById('status').innerText = await r.text();
+                            });
+                          </script>
+                        </body></html>
+                    """.trimIndent()
+                    newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html)
+                }
+            }
+        }
+
+        private fun esc(s: String): String =
+            s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+    }
+}
