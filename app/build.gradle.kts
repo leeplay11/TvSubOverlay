@@ -36,5 +36,4 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.hierynomus:smbj:0.12.2")
-    implementation("com.hierynomus:msfs:0.8.1")
 }
