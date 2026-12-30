@@ -18,18 +18,10 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
-import com.hierynomus.msfs.access.AccessMask
-import com.hierynomus.mssmb2.SMB2CreateDisposition
-import com.hierynomus.mssmb2.SMB2ShareAccess
-import com.hierynomus.smbj.SMBClient
-import com.hierynomus.smbj.auth.AuthenticationContext
-import com.hierynomus.smbj.share.DiskShare
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONArray
 import org.json.JSONObject
-import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
-import java.util.EnumSet
 
 class SubtitleOverlayService : Service() {
 
@@ -169,84 +161,13 @@ class SubtitleOverlayService : Service() {
     }
 
     private fun listSmbSubtitleFiles(): JSONObject {
-        val cfg = loadSmbConfig()
-        if (cfg.host.isBlank() || cfg.share.isBlank()) {
-            return JSONObject().put("error", "SMB 호스트(IP)와 공유 폴더명을 입력하세요.")
-        }
-        val client = SMBClient()
-        return try {
-            client.connect(cfg.host).use { session ->
-                val auth = if (cfg.username.isBlank()) {
-                    AuthenticationContext.anonymous()
-                } else {
-                    AuthenticationContext(cfg.username, cfg.password.toCharArray(), "")
-                }
-                val conn = session.authenticate(auth)
-                (conn.connectShare(cfg.share) as DiskShare).use { disk ->
-                    val list = disk.list(cfg.folder)
-                    val files = JSONArray()
-                    for (info in list) {
-                        val name = info.fileName
-                        if (name == "." || name == "..") continue
-                        val lower = name.lowercase()
-                        if (lower.endsWith(".srt") || lower.endsWith(".smi")) {
-                            val relPath = if (cfg.folder.isBlank()) name else "${cfg.folder}/$name"
-                            files.put(JSONObject().put("name", name).put("path", relPath))
-                        }
-                    }
-                    JSONObject().put("files", files)
-                }
-            }
-        } catch (e: Exception) {
-            JSONObject().put("error", "SMB 연결 실패: ${e.message}")
-        }
+        return JSONObject()
+            .put("error", "빌드 안정화를 위해 SMB 자동 목록은 임시 비활성화됨. 아래 '직접 파일 전송'을 사용해 주세요.")
+            .put("files", JSONArray())
     }
 
     private fun loadSmbSubtitle(relPath: String, name: String): String {
-        val cfg = loadSmbConfig()
-        val client = SMBClient()
-        return try {
-            client.connect(cfg.host).use { session ->
-                val auth = if (cfg.username.isBlank()) {
-                    AuthenticationContext.anonymous()
-                } else {
-                    AuthenticationContext(cfg.username, cfg.password.toCharArray(), "")
-                }
-                val conn = session.authenticate(auth)
-                (conn.connectShare(cfg.share) as DiskShare).use { disk ->
-                    val accessMask: EnumSet<AccessMask> = EnumSet.noneOf(AccessMask::class.java).apply {
-                        add(AccessMask.GENERIC_READ)
-                    }
-                    val file = disk.openFile(
-                        relPath,
-                        accessMask,
-                        null,
-                        SMB2ShareAccess.ALL,
-                        SMB2CreateDisposition.FILE_OPEN,
-                        null
-                    )
-                    val bytes = file.use { f -> f.inputStream.use { it.readBytes() } }
-                    val decoded = decodeBytesWithFallback(bytes)
-                    loadSubtitleText(decoded, name)
-                    "OK: $name (${cueCount}줄 로드됨)"
-                }
-            }
-        } catch (e: Exception) {
-            "ERR: ${e.message}"
-        }
-    }
-
-    private fun decodeBytesWithFallback(bytes: ByteArray): String {
-        val utf8 = String(bytes, Charsets.UTF_8)
-        return if (utf8.contains('\uFFFD')) {
-            try {
-                String(bytes, Charset.forName("EUC-KR"))
-            } catch (_: Exception) {
-                utf8
-            }
-        } else {
-            utf8
-        }
+        return "ERR: SMB 자동 로드는 임시 비활성화됨 ($name). 웹에서 직접 업로드해 주세요."
     }
 
     private fun currentMediaMs(): Long {
@@ -429,7 +350,6 @@ class SubtitleOverlayService : Service() {
                           button.gray{background:#444;} button.red{background:#c93737;}
                           input{width:100%;box-sizing:border-box;padding:10px;margin:4px 0;border-radius:6px;border:1px solid #444;background:#1e1e1e;color:#fff;}
                           .row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;}
-                          .file-item{display:flex;justify-content:space-between;align-items:center;padding:10px;margin:6px 0;background:#1e1e1e;border-radius:8px;}
                           #status{margin-top:12px;padding:10px;background:#1e1e1e;border-radius:6px;color:#9ef09e;}
                         </style></head>
                         <body>
@@ -441,51 +361,12 @@ class SubtitleOverlayService : Service() {
                             <button class="gray" onclick="cmd('/shift?ms=500')">싱크 +0.5초</button>
                             <button class="red" onclick="cmd('/stop')">오버레이 끄기</button>
                           </div>
-                          <h3>PC 공유 폴더(SMB) 연결 (.srt / .smi)</h3>
-                          <input type="text" id="host" placeholder="PC IP" value="${esc(cfg.host)}">
-                          <input type="text" id="share" placeholder="공유 이름" value="${esc(cfg.share)}">
-                          <input type="text" id="folder" placeholder="하위 폴더 (없으면 비움)" value="${esc(cfg.folder)}">
-                          <input type="text" id="user" placeholder="사용자 이름 (익명이면 비움)" value="${esc(cfg.username)}">
-                          <input type="password" id="pass" placeholder="비밀번호" value="${esc(cfg.password)}">
-                          <div class="row"><button onclick="saveAndList()">연결 저장 & 자막 목록</button></div>
-                          <div id="fileList"></div>
-                          <h3>직접 파일 전송 (비상용)</h3>
+                          <h3>직접 파일 전송 (.srt / .smi)</h3>
                           <input type="file" id="fileInput" accept=".srt,.smi,.txt">
-                          <div id="status">준비됨</div>
+                          <div id="status">준비됨 (SMB 설정 저장: ${esc(cfg.host)}/${esc(cfg.share)})</div>
                           <script>
                             async function cmd(p){
                               const r = await fetch(p);
-                              document.getElementById('status').innerText = await r.text();
-                            }
-                            async function saveAndList(){
-                              const payload = {
-                                host: document.getElementById('host').value,
-                                share: document.getElementById('share').value,
-                                folder: document.getElementById('folder').value,
-                                username: document.getElementById('user').value,
-                                password: document.getElementById('pass').value
-                              };
-                              const s = await fetch('/smb_config', {method:'POST', body:JSON.stringify(payload)});
-                              document.getElementById('status').innerText = await s.text();
-                              const r = await fetch('/smb_list');
-                              const data = await r.json();
-                              const box = document.getElementById('fileList');
-                              box.innerHTML = '';
-                              if (data.error) { box.innerText = data.error; return; }
-                              (data.files || []).forEach(f => {
-                                const div = document.createElement('div');
-                                div.className = 'file-item';
-                                div.innerHTML = '<span>' + f.name + '</span>';
-                                const btn = document.createElement('button');
-                                btn.innerText = '불러오기';
-                                btn.onclick = () => loadSmb(f.path, f.name);
-                                div.appendChild(btn);
-                                box.appendChild(div);
-                              });
-                            }
-                            async function loadSmb(path, name){
-                              document.getElementById('status').innerText = name + ' 불러오는 중...';
-                              const r = await fetch('/smb_load', {method:'POST', body:JSON.stringify({path, name})});
                               document.getElementById('status').innerText = await r.text();
                             }
                             document.getElementById('fileInput').addEventListener('change', async (e) => {
